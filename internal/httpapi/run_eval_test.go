@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"agentflow/internal/auth"
 	"agentflow/internal/domain"
 	"agentflow/internal/engine"
 	"agentflow/internal/repo"
@@ -95,6 +97,71 @@ func TestRunEvalScoresAndAppliesNodePatch(t *testing.T) {
 	if wf.Nodes[0].MaxAttempts != 3 {
 		t.Fatalf("workflow maxAttempts=%d", wf.Nodes[0].MaxAttempts)
 	}
+}
+
+// Any configured CLI can run the one-shot evaluation, not only CodeBuddy.
+func TestRunEvalAcceptsModelsFromOtherCLIs(t *testing.T) {
+	t.Setenv("AGENTFLOW_SESSION_SECRET", "run-eval-session-secret")
+	h, store, user := newRunEvalHarness(t)
+	if err := store.PutRun(domain.Run{ID: "run-done", Status: "succeeded", WorkflowID: "wf-eval", Nodes: map[string]*domain.NodeRun{}}); err != nil {
+		t.Fatal(err)
+	}
+	setRunEvalExecForTest(func(context.Context, domain.RunEvalRecord, domain.Run, domain.User, func(string, any)) (domain.RunEvalResult, error) {
+		return domain.RunEvalResult{Score: 91, Passed: true, Summary: "ok"}, nil
+	})
+	t.Cleanup(func() { setRunEvalExecForTest(nil) })
+
+	// A CodeBuddy-only user is told to add the CLI's own key, by name.
+	rec := postJSONAuthed(t, h, user, http.MethodPost, "/api/runs/run-done/eval", map[string]any{"model": "codex:gpt-5"})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Codex") {
+		t.Fatalf("codex without key = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = postJSONAuthed(t, h, user, http.MethodPost, "/api/runs/run-done/eval", map[string]any{"model": "claude-code:claude-sonnet-4-5"})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Claude Code") {
+		t.Fatalf("claude without key = %d %s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := store.UpdateUserCredentials(user.ID, repo.UserCredentialUpdate{CodexAPIKey: "cx_eval"}); err != nil {
+		t.Fatal(err)
+	}
+	user, _ = store.User(user.ID)
+	started := requestJSONAuthed[domain.RunEvalRecord](t, h, user, http.MethodPost, "/api/runs/run-done/eval", map[string]any{"model": "codex:gpt-5"}, http.StatusAccepted)
+	if started.Model != "codex:gpt-5" {
+		t.Fatalf("model = %q", started.Model)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var latest domain.RunEvalRecord
+	for time.Now().Before(deadline) {
+		latest = requestJSONAuthed[domain.RunEvalRecord](t, h, user, http.MethodGet, "/api/runs/run-done/eval", nil, http.StatusOK)
+		if latest.Status == domain.RunEvalSucceeded {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if latest.Status != domain.RunEvalSucceeded || latest.Model != "codex:gpt-5" || latest.Score != 91 {
+		t.Fatalf("eval = %+v", latest)
+	}
+}
+
+// postJSONAuthed posts as user and returns the raw recorder, for refusals whose
+// message matters.
+func postJSONAuthed(t *testing.T, h http.Handler, user domain.User, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	token, err := auth.NewClientFromEnv().SignUser(&auth.User{ID: user.ID, LoginName: user.LoginName, AuthTime: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: authCookieName, Value: token})
+	req.Header.Set("Origin", "http://"+req.Host)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
 }
 
 func newRunEvalHarness(t *testing.T) (http.Handler, *repo.Store, domain.User) {

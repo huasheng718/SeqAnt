@@ -230,6 +230,57 @@ test('run helpers merge streams and format timing, output, logs, telemetry, prev
   await app.evaluate(`startRunEval(state.activeRun)`);
   assert.equal(app.router.calls.find(c => c.method === 'POST' && c.path === '/api/runs/run-x/eval').body.model, 'model-x');
   app.evaluate(`state.runEvalStream?.close();state.runEvalStream=null;state.runEvalBusy=false`);
+  // The evaluation runs on any configured CLI: a codex: model is submitted
+  // as-is, and the CodeBuddy key check does not block it. The catalog says the
+  // user configured Codex and has no CodeBuddy key.
+  app.router.get('/api/assistant/models', () => ({
+    default: 'default',
+    models: [
+      { id: 'default', name: 'CLI 默认模型', family: 'other' },
+      { id: 'codex:gpt-6-sol', name: 'GPT-6-Sol', family: 'gpt', engine: 'codex' },
+    ],
+    engines: [
+      { id: 'codebuddy', name: 'CodeBuddy', configured: false },
+      { id: 'codex', name: 'Codex', configured: true },
+    ],
+  }));
+  await app.evaluate(`(async () => {
+    state.runEvalModel='codex:gpt-6-sol';localStorage.setItem('agentflow.runEvalModel','codex:gpt-6-sol');
+    state.currentUser.codeBuddyApiKeyConfigured=false;
+    await window.AgentFlowAssistantModels.load();
+    window.__evalEngine=runEvalEngineFor('codex:gpt-6-sol');
+    window.__evalHint=runEvalErrorHint('codex:gpt-6-sol');
+  })()`);
+  assert.equal(app.evaluate('window.__evalEngine'), 'codex');
+  assert.match(app.evaluate('window.__evalHint'), /Codex/);
+  await app.evaluate('startRunEval(state.activeRun)');
+  const cliCalls = app.router.calls.filter(c => c.method === 'POST' && c.path === '/api/runs/run-x/eval');
+  assert.equal(cliCalls.at(-1).body.model, 'codex:gpt-6-sol');
+  // A user with only a Codex key is not stuck on the CodeBuddy default model:
+  // the evaluation switches to that CLI's model instead of refusing.
+  app.router.get('/api/assistant/models', () => ({
+    default: 'default',
+    models: [
+      { id: 'default', name: 'CLI 默认模型', family: 'other' },
+      { id: 'codex:gpt-6-sol', name: 'GPT-6-Sol', family: 'gpt', engine: 'codex' },
+    ],
+    engines: [
+      { id: 'codebuddy', name: 'CodeBuddy', configured: false },
+      { id: 'codex', name: 'Codex', configured: true },
+    ],
+  }));
+  await app.evaluate(`(async () => {
+    state.runEvalStream?.close();state.runEvalStream=null;state.runEvalBusy=false;
+    state.runEvalModel='default';localStorage.setItem('agentflow.runEvalModel','default');
+    state.currentUser.codeBuddyApiKeyConfigured=false;
+    await window.AgentFlowAssistantModels.load();
+  })()`);
+  await app.evaluate('startRunEval(state.activeRun)');
+  const fallbackCalls = app.router.calls.filter(c => c.method === 'POST' && c.path === '/api/runs/run-x/eval');
+  assert.equal(fallbackCalls.at(-1).body.model, 'codex:gpt-6-sol');
+  assert.match(app.document.querySelector('#toastContainer').textContent, /已改用 Codex 模型评测/);
+  app.evaluate(`state.runEvalStream?.close();state.runEvalStream=null;state.runEvalBusy=false;
+    state.runEvalModel='default';localStorage.setItem('agentflow.runEvalModel','default')`);
   app.evaluate(`
     state.data.runs=[{id:'run-select',status:'succeeded',workflowId:'flow-1',createdAt:'2026-02-01',nodes:{}}];
     selectRun('run-select');

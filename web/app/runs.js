@@ -1205,10 +1205,31 @@ function defaultRunEval(){return{enabled:true,version:1,threshold:70,dimensions:
   {id:'recovery',name:'错误恢复',question:'相同错误是否反复出现？',weight:10},
   {id:'delivery',name:'交付完整',question:'终态、产物和验证信号是否齐全？',weight:10}
 ]}}
-// Run evals run on CodeBuddy only; a saved "codex:…" id falls back.
-function runEvalModel(){const api=window.AgentFlowAssistantModels,stored=state.runEvalModel||localStorage.getItem('agentflow.runEvalModel')||'';if(api?.codeBuddyModel)return api.codeBuddyModel(stored);return stored||(api&&api.DEFAULT)||'default'}
+// Run evals run on any configured CLI, so a saved "codex:…" id is kept as-is.
+function runEvalModel(){return state.runEvalModel||localStorage.getItem('agentflow.runEvalModel')||(window.AgentFlowAssistantModels&&window.AgentFlowAssistantModels.DEFAULT)||'default'}
 function setRunEvalModel(id){state.runEvalModel=id;localStorage.setItem('agentflow.runEvalModel',id)}
-function runEvalHasKey(){return !!(userById(state.currentUser?.id)||state.currentUser||{}).codeBuddyApiKeyConfigured}
+function runEvalEngineFor(model){const id=String(model||runEvalModel()||''),head=id.slice(0,Math.max(0,id.indexOf(':'))),listApi=window.AgentFlowAssistantModels,known=(listApi?.catalog?.()||{}).engines||[];if(head&&(head==='codex'||head==='claude-code'||known.some(e=>e.id===head)))return head;if(listApi&&listApi.engineOf)return listApi.engineOf(id);return 'codebuddy'}
+function runEvalEngineLabel(engine){const list=(window.AgentFlowAssistantModels?.catalog?.()||{}).engines||[];const hit=list.find(e=>e.id===engine);return (hit&&hit.name)||({codex:'Codex','claude-code':'Claude Code'}[engine])||engine||'CodeBuddy'}
+function runEvalKeyHint(engine){if(engine==='codex')return '请先在个人配置中配置 Codex API Key';if(engine==='claude-code')return '请先在个人配置中配置 Claude Code API Key';if(engine&&engine!=='codebuddy')return '请先到个人配置补充该 CLI 的 API Key';return '请先在个人配置中配置自己的 CodeBuddy API Key'}
+function runEvalErrorHint(model){const engine=runEvalEngineFor(model);if(engine==='codex')return '请检查个人配置中的 Codex API Key 配置或网络状态后重新评测。';if(engine==='claude-code')return '请检查个人配置中的 Claude Code API Key 配置或网络状态后重新评测。';if(engine&&engine!=='codebuddy')return '请检查个人配置中的该 CLI API Key 配置或网络状态后重新评测。';return '请检查个人配置中的 CodeBuddy API Key 配置或网络状态后重新评测。'}
+function runEvalHasKey(model){
+  const engine=runEvalEngineFor(model);
+  if(engine==='codebuddy')return !!(userById(state.currentUser?.id)||state.currentUser||{}).codeBuddyApiKeyConfigured;
+  const list=(window.AgentFlowAssistantModels?.catalog?.()||{}).engines||[];
+  const hit=list.find(e=>e.id===engine);
+  return hit?!!hit.configured:true;
+}
+// runEvalFallbackModel picks another CLI's model when the selected engine has
+// no key, so a user with only a Codex/Claude Code key can still evaluate.
+function runEvalFallbackModel(){
+  const cat=(window.AgentFlowAssistantModels?.catalog?.()||{}),models=cat.models||[];
+  for(const engine of (cat.engines||[])){
+    if(engine.id==='codebuddy'||!engine.configured)continue;
+    const hit=models.find(m=>m.id!=='default'&&(m.engine||runEvalEngineFor(m.id))===engine.id);
+    if(hit)return hit.id;
+  }
+  return '';
+}
 function runEvalApplyable(rec){if(!rec||rec.status==='applied')return false;const action=((rec.target||'')+'.'+(rec.action||'')).replace(/^\./,'').toLowerCase();const full=rec.action&&rec.action.includes('.')?rec.action.toLowerCase():action;return ['workflow.update_node','agent.upsert_gate','agent.remove_gate','agent.append_instructions','agent.append_task_prompt'].includes(full)}
 function runEvalPaneHTML(run){
   const rec=state.runEval?.runId===run.id?state.runEval:null,busy=!!state.runEvalBusy,thoughts=state.runEvalThoughts||[];
@@ -1256,7 +1277,7 @@ function runEvalPaneHTML(run){
   }
 
   if(rec?.status==='failed'){
-    return `<section class="run-eval-section">${heroCard}<div class="run-eval-error-card"><div class="error-head"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg><b>评测执行失败</b></div><pre>${escapeHTML(rec.error||'模型未返回结果')}</pre><p class="error-tip">请检查个人配置中的 CodeBuddy API Key 配置或网络状态后重新评测。</p></div></section>`;
+    return `<section class="run-eval-section">${heroCard}<div class="run-eval-error-card"><div class="error-head"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg><b>评测执行失败</b></div><pre>${escapeHTML(rec.error||'模型未返回结果')}</pre><p class="error-tip">${runEvalErrorHint(rec.model)}</p></div></section>`;
   }
 
   if(!rec||!rec.status){
@@ -1306,7 +1327,7 @@ function bindRunEvalModelPicker(host){
     const open=menu.hidden;
     menu.hidden=!open;
     toggle.setAttribute('aria-expanded',open?'true':'false');
-    if(open)api.renderCodeBuddyList(menu,runEvalModel(),id=>{setRunEvalModel(id);paint();menu.hidden=true;toggle.setAttribute('aria-expanded','false')});
+    if(open)api.renderList(menu,runEvalModel(),id=>{setRunEvalModel(id);paint();menu.hidden=true;toggle.setAttribute('aria-expanded','false')});
   };
   document.addEventListener('click',e=>{if(host.contains(e.target))return;menu.hidden=true;toggle.setAttribute('aria-expanded','false')});
 }
@@ -1326,7 +1347,13 @@ async function loadRunEval(runId,background){
 }
 async function startRunEval(run){
   if(!['succeeded','failed','cancelled'].includes(run.status))return toast('请等 SOP 跑完后再评测');
-  if(!runEvalHasKey()){toast('请先在个人配置中配置自己的 CodeBuddy API Key','err');switchView('settings');return}
+  let engine=runEvalEngineFor(runEvalModel());
+  if(!runEvalHasKey()){
+    const alt=engine==='codebuddy'?runEvalFallbackModel():'';
+    if(!alt){toast(runEvalKeyHint(engine),'err');switchView('settings');return}
+    setRunEvalModel(alt);engine=runEvalEngineFor(alt);
+    toast(engine==='codex'||engine==='claude-code'?'已改用 '+runEvalEngineLabel(engine)+' 模型评测':'已改用其他 CLI 模型评测');
+  }
   state.runEvalBusy=true;state.runEvalThoughts=['正在提交评测…'];
   const host=$('#runDetail'),pane=host?.querySelector('[data-run-pane="eval"]');
   if(pane){pane.innerHTML=runEvalPaneHTML(run);bindRunEvalPane(run,host)}

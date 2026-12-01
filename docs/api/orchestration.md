@@ -273,11 +273,11 @@ curl -u "$AGENTFLOW_USER:$AGENTFLOW_PASS" -X POST \
 
 ## Run 评测
 
-只评测终态 run（`succeeded|failed|cancelled`）。使用当前登录用户的 CodeBuddy Key 和助手模型目录，不自动触发。
+只评测终态 run（`succeeded|failed|cancelled`）。使用当前登录用户所选 CLI 的个人 API Key（CodeBuddy、Codex、Claude Code 等）和助手模型目录，不自动触发。评测是一次性只读调用（无工具、无会话历史），因此 CodeBuddy 之外的 CLI 也可以运行。
 
 ### `POST /api/runs/{runId}/eval`
 
-请求 `{ "model": "default" }`，`model` 可选。成功 `202` 返回评测记录（`status=running`）。进行中的 run 返回 `409`；未登录 `401`；未配置个人 CodeBuddy Key `400`。
+请求 `{ "model": "default" }`，`model` 可选；带 CLI 前缀的模型（如 `codex:gpt-5`、`claude-code:claude-sonnet-4-5`）由对应 CLI 执行，未配置该 CLI 的个人 Key 时 `400`（CodeBuddy 模型沿用旧文案）。成功 `202` 返回评测记录（`status=running`）。进行中的 run 返回 `409`；未登录 `401`。
 
 ### `GET /api/runs/{runId}/eval`
 

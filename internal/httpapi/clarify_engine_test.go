@@ -54,7 +54,10 @@ func TestChatClarifyRefusesOtherCLIModel(t *testing.T) {
 	}
 }
 
-func TestRunEvalRefusesOtherCLIModel(t *testing.T) {
+// A run eval runs as the caller on the selected CLI, so a "codex:…" id without
+// a Codex key must be refused instead of being silently replaced by the
+// CodeBuddy default.
+func TestRunEvalRefusesModelWithoutThatCLIKey(t *testing.T) {
 	f := cvBNewHTTPFixture(t)
 	if _, err := f.s.UpdateUserCredentials(f.user.ID, repo.UserCredentialUpdate{CodeBuddyAPIKey: "eval-key"}); err != nil {
 		t.Fatal(err)
@@ -65,10 +68,10 @@ func TestRunEvalRefusesOtherCLIModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := cvBRequest(t, f, http.MethodPost, "/api/runs/eval-codex-run/eval", map[string]any{"model": "codex:gpt-5.5"}, true)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "只支持 CodeBuddy") {
-		t.Fatalf("status = %d body = %s, want 400 explaining the CodeBuddy limit", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Codex API Key") {
+		t.Fatalf("status = %d body = %s, want 400 asking for the Codex key", rec.Code, rec.Body.String())
 	}
 	if _, busy := f.s.ActiveRunEval(done.ID); busy {
-		t.Fatal("a Codex model must not start a run eval")
+		t.Fatal("a Codex model without a Codex key must not start a run eval")
 	}
 }

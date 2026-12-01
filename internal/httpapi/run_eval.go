@@ -70,6 +70,21 @@ func newRunEvalHub() *runEvalHub {
 	return &runEvalHub{jobs: map[string]*runEvalJob{}, tokens: make(chan struct{}, runEvalMaxInflight)}
 }
 
+// runEvalKeyMissing reports whether the CLI behind the requested model has no
+// personal key for this user. An evaluation runs as the caller, so every CLI
+// needs its own credential; CodeBuddy keeps its historical wording.
+func runEvalKeyMissing(user domain.User, engine string) bool {
+	key, _ := assistantEngineCredential(user, engine)
+	return key == ""
+}
+
+func runEvalMissingKey(engine string) string {
+	if engine != assistantEngineCodeBuddy {
+		return assistantEngineMissingKey(engine)
+	}
+	return "请先在个人配置中配置自己的 CodeBuddy API Key"
+}
+
 func (h *runsHandlers) evalHub() *runEvalHub {
 	if h.evalJobs == nil {
 		h.evalJobs = newRunEvalHub()
@@ -94,8 +109,8 @@ func (h *runsHandlers) startRunEval(c *gin.Context) {
 		return
 	}
 	user, ok := h.repo.User(current.ID)
-	if !ok || strings.TrimSpace(user.CodeBuddyAPIKey) == "" {
-		c.JSON(http.StatusBadRequest, map[string]string{"error": "请先在个人配置中配置自己的 CodeBuddy API Key"})
+	if !ok {
+		c.JSON(http.StatusBadRequest, map[string]string{"error": "请先登录后评测"})
 		return
 	}
 	if rec, busy := h.repo.ActiveRunEval(id); busy {
@@ -116,14 +131,16 @@ func (h *runsHandlers) startRunEval(c *gin.Context) {
 	if c.Request.ContentLength > 0 && !decode(c, &req) {
 		return
 	}
-	// Run evals run on CodeBuddy only: refuse a "codex:…" id instead of
-	// silently evaluating with the CodeBuddy default.
-	if engine, _ := assistantModelEngine(req.Model); engine != assistantEngineCodeBuddy {
-		c.JSON(http.StatusBadRequest, map[string]string{"error": "运行评测目前只支持 CodeBuddy 模型，请改选 CodeBuddy 模型"})
+	// Any configured CLI can run the evaluation: it only needs the facts we
+	// already built, so the check is the selected engine's own key. Refusing up
+	// front keeps a "codex:…" id from being silently replaced by the CodeBuddy
+	// default.
+	if engine, _ := assistantModelEngine(req.Model); runEvalKeyMissing(user, engine) {
+		c.JSON(http.StatusBadRequest, map[string]string{"error": runEvalMissingKey(engine)})
 		return
 	}
 	catalog := loadAssistantModels(c.Request.Context(), user.CodeBuddyInternetEnvironment)
-	model := assistantAllowedModel(req.Model, catalog)
+	model := assistantAllowedUserModel(req.Model, catalog, user)
 	project, _ := h.repo.Project(run.ExecutionContext.ProjectID)
 	rec := domain.RunEvalRecord{
 		ID:        "eval-" + randomID(),
@@ -487,7 +504,10 @@ func (h *runsHandlers) executeRunEval(ctx context.Context, rec domain.RunEvalRec
 	_ = h.repo.PutRunEval(rec)
 	emit("thought", map[string]string{"kind": "thinking", "text": "正在用 " + rec.Model + " 评测…"})
 	system, prompt := runeval.BuildPrompt(rec.Policy, facts)
-	raw, _, err := runAssistantCLI(ctx, assistantCLIRequest{Prompt: prompt, Model: rec.Model, SystemPrompt: system, UserID: user.ID}, user, func(ev assistantStreamEvent) {
+	// ReviewOnly: the evaluation only needs the JSON in the answer, so no
+	// tools and no session history. It is also what lets a non-CodeBuddy CLI
+	// run this one-shot prompt (see runAssistantCLI).
+	raw, _, err := runAssistantCLI(ctx, assistantCLIRequest{Prompt: prompt, Model: rec.Model, SystemPrompt: system, UserID: user.ID, ReviewOnly: true}, user, func(ev assistantStreamEvent) {
 		if emit == nil {
 			return
 		}
